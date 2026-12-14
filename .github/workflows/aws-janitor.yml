@@ -1,18 +1,31 @@
 name: AWS Janitor
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      confirm_cleanup:
+        description: 'Confirm destructive cleanup of the configured AWS account'
+        type: boolean
+        required: true
+        default: false
   schedule:
     - cron: '33 3 * * *'
 
+permissions:
+  contents: read
+
 jobs:
   run-janitor:
+    # Fail closed unless explicitly enabled and bound to an AWS account.
+    if: ${{ vars.DAWS_JANITOR_ENABLED == 'true' && vars.DAWS_JANITOR_EXPECTED_ACCOUNT_ID != '' && ((github.event_name == 'schedule' && vars.DAWS_JANITOR_SCHEDULE_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.confirm_cleanup)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -21,8 +34,15 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
-      - name: Idenitity check
-        run: aws sts get-caller-identity
+      - name: Verify authorized AWS account
+        env:
+          EXPECTED_ACCOUNT: ${{ vars.DAWS_JANITOR_EXPECTED_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_ACCOUNT" =~ ^[0-9]{12}$ ]] || { echo 'Invalid expected AWS account'; exit 1; }
+          actual_account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$actual_account" == "$EXPECTED_ACCOUNT" ]] || { echo 'Unexpected AWS account; refusing cleanup'; exit 1; }
 
       - name: Run janitor script
         run: ./scripts/janitor/aws-janitor.sh
